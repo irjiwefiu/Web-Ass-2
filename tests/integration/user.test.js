@@ -10,23 +10,26 @@ let server;
 describe("POST /users", () => {
 
   before(async () => {
-    await TestDataSource.initialize();
-
-    // Start server manually for testing
+    // Ensure the data source is initialized before starting the server
+    if (!TestDataSource.isInitialized) {
+      await TestDataSource.initialize();
+    }
+    // Start server on port 4000
     server = app.listen(4000);
   });
 
   afterEach(async () => {
+    // Clear the ecommerce_test database tables
     await cleanDB();
   });
 
   after(async () => {
+    // Clean up connections
     await TestDataSource.destroy();
     server.close();
   });
 
-  it("should create a new user in DB", (done) => {
-
+  it("should create a new user in DB", async () => {
     const data = JSON.stringify({
       name: "Hasnain",
       email: "test@example.com",
@@ -40,40 +43,53 @@ describe("POST /users", () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "Content-Length": data.length
+        "Content-Length": Buffer.byteLength(data)
       }
     };
 
-    const req = http.request(options, (res) => {
-      let body = "";
+    await new Promise((resolve, reject) => {
+      const req = http.request(options, (res) => {
+        let body = "";
 
-      res.on("data", chunk => {
-        body += chunk;
+        res.on("data", chunk => {
+          body += chunk;
+        });
+
+        res.on("end", async () => {
+          try {
+            const parsed = JSON.parse(body);
+
+            // DEBUG: If the test fails with 500, this helps you see the actual error from your Express code
+            if (res.statusCode === 500) {
+              console.log("\n--- SERVER ERROR LOG ---");
+              console.log(parsed);
+              console.log("------------------------\n");
+            }
+
+            // 1. Check API Response
+            assert.strictEqual(res.statusCode, 201, `Expected 201 but got ${res.statusCode}. Error: ${parsed.message || body}`);
+            assert.ok(parsed.id, "Response body should contain a user ID");
+            assert.strictEqual(parsed.email, "test@example.com");
+
+            // 2. Check Database directly
+            const repo = TestDataSource.getRepository("User");
+            const user = await repo.findOneBy({ email: "test@example.com" });
+
+            assert.ok(user, "User was not found in the database records");
+            
+            resolve();
+          } catch (err) {
+            reject(err);
+          }
+        });
       });
 
-      res.on("end", async () => {
-        const parsed = JSON.parse(body);
-
-        // Assertions (manual)
-        assert.strictEqual(res.statusCode, 201);
-        assert.ok(parsed.id);
-        assert.strictEqual(parsed.email, "test@example.com");
-
-        // DB verification
-        const repo = TestDataSource.getRepository("User");
-        const user = await repo.findOneBy({ email: "test@example.com" });
-
-        assert.ok(user);
-
-        done();
+      req.on("error", (err) => {
+        reject(err);
       });
-    });
 
-    req.on("error", (err) => {
-      done(err);
+      req.write(data);
+      req.end();
     });
-
-    req.write(data);
-    req.end();
   });
 });
